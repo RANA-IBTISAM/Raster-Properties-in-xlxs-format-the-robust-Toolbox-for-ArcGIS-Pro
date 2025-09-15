@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+# RasterInfoTools.pyt
+# ArcGIS Pro Python Toolbox
+import arcpy
+import os
+from openpyxl import Workbook, load_workbook
+
+class Toolbox(object):
+    def __init__(self):
+        """Define the toolbox (name, alias, tools list)."""
+        self.label = "Raster Info Tools"
+        self.alias = "rastertools"
+        self.tools = [RasterInfo]
+
+class RasterInfo(object):
+    def __init__(self):
+        """Tool definition."""
+        self.label = "Check Raster Parameters"
+        self.description = (
+            "Extracts raster properties (name, bands, spatial ref, format, resolution, NoData) "
+            "and appends them into Excel."
+        )
+        self.canRunInBackground = False
+
+    def getParameterInfo(self):
+        """Define parameters."""
+        raster_param = arcpy.Parameter(
+            displayName="Input Raster Dataset",
+            name="input_raster",
+            datatype="GPRasterLayer",
+            parameterType="Required",
+            direction="Input"
+        )
+
+        excel_param = arcpy.Parameter(
+            displayName="Output Excel File",
+            name="output_excel",
+            datatype="DEFile",
+            parameterType="Required",
+            direction="Output"
+        )
+        excel_param.filter.list = ["xlsx"]
+
+        return [raster_param, excel_param]
+
+    def execute(self, parameters, messages):
+        """Main execution."""
+        raster_path = parameters[0].valueAsText
+        excel_path = parameters[1].valueAsText
+
+        desc = arcpy.Describe(raster_path)
+
+        # Collect raster info
+        raster_name = os.path.basename(raster_path)
+        band_count = int(getattr(desc, "bandCount", 1) or 1)
+        sr_name = getattr(desc, "spatialReference", None)
+        sr_name = sr_name.name if sr_name else "Unknown"
+        raster_format = getattr(desc, "format", "Unknown")
+
+        # Resolution (cell size)
+        try:
+            cell_x = getattr(desc, "meanCellWidth", None)
+            cell_y = getattr(desc, "meanCellHeight", None)
+
+            if (cell_x is None or cell_y is None) and hasattr(desc, "extent") and hasattr(desc, "width") and hasattr(desc, "height"):
+                cell_x = (desc.extent.XMax - desc.extent.XMin) / desc.width
+                cell_y = (desc.extent.YMax - desc.extent.YMin) / desc.height
+        except Exception:
+            cell_x, cell_y = None, None
+
+        # NoData values per band
+        nodata_vals = []
+        try:
+            for i in range(1, band_count + 1):
+                band = arcpy.Raster(raster_path, i)
+                nodata_vals.append(band.noDataValue)
+        except Exception:
+            nodata_vals = ["Error"] * band_count
+
+        # === Excel Handling ===
+        if os.path.exists(excel_path):
+            wb = load_workbook(excel_path)
+            ws = wb.active
+
+            # Ensure header has enough NoData columns
+            header = [cell.value for cell in ws[1]]
+            needed_cols = band_count
+            existing_nodata_cols = sum(1 for h in header if h and "NoData" in str(h))
+            if needed_cols > existing_nodata_cols:
+                for b in range(existing_nodata_cols + 1, needed_cols + 1):
+                    ws.cell(row=1, column=len(header) + 1, value=f"Band{b} NoData")
+                    header.append(f"Band{b} NoData")
+        else:
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Raster Info"
+            # Create header
+            header = [
+                "Raster Name",
+                "Number of Bands",
+                "Spatial Reference",
+                "Raster Format",
+                "Cell Size X",
+                "Cell Size Y"
+            ] + [f"Band{i} NoData" for i in range(1, band_count + 1)]
+            ws.append(header)
+
+        # Data row
+        row = [raster_name, band_count, sr_name, raster_format, cell_x, cell_y] + nodata_vals
+        ws.append(row)
+
+        # Save Excel file
+        wb.save(excel_path)
+
+        arcpy.AddMessage("Raster info (with NoData) appended to Excel: {}".format(excel_path))
